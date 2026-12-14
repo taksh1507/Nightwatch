@@ -9,11 +9,17 @@ export default function Pipeline() {
         return (
           <>
             <div className="cards">
-              <Card k="Last ingest workers" v={i.workers} s={`batch size ${i.batch_size}`} />
-              <Card k="Elapsed" v={`${i.elapsed_seconds} s`} s={`${fmt(i.rows_per_second)} rows/s`} />
+              <Card k="Main ingest workers" v={i.workers} s={`batch size ${i.batch_size}`} />
+              <Card k="Main ingest time" v={`${i.elapsed_seconds} s`} s={`${fmt(i.rows_per_second)} rows/s (${i.elapsed_scope || "ingest only"})`} />
               <Card k="Raw → clean" v={`${fmt(i.raw_rows)} → ${fmt(i.clean_rows)}`} s={`${fmt(i.duplicate_rows)} duplicates, ${fmt(i.rejected_rows)} rejected`} />
               <Card k="Accounting check" v={i.accounting_ok ? "OK" : "FAIL"} s="raw = rejected + clean + duplicates" cls={i.accounting_ok ? "good" : "bad"} />
             </div>
+            {(i.late_files || []).map((f) => (
+              <div className="note" key={f.source}>
+                Late file <b>{f.source}</b> appended after the main ingest: {fmt(f.rows)} rows in {f.elapsed_seconds} s (same R1
+                upsert; clean readings now {fmt(f.clean_rows_after)}, worker failures {f.worker_failures}).
+              </div>
+            ))}
             <h2>Worker benchmark</h2>
             <Fetch path="/api/benchmark" optional>
               {(b) =>

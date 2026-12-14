@@ -6,6 +6,18 @@ export default function Overview() {
     <Fetch path="/api/summary">
       {(s) => (
         <>
+          <Fetch path="/api/answers" optional>
+            {(a) => {
+              const c = a && a.change_request;
+              return c ? (
+                <div className="note">
+                  Figures include the change request: {fmt(c.late_rows_in_file)} late rows (R1 still applies) and incidents now need{" "}
+                  {c.min_incident_intervals_after} consecutive down intervals. Before the change: total traffic{" "}
+                  {c.traffic_gb.before.toFixed(2)} GB, {c.site_incidents_unplanned.before} unplanned incidents.
+                </div>
+              ) : null;
+            }}
+          </Fetch>
           <div className="cards">
             <Card k="Cells / Sites" v={`${s.cells} / ${s.sites}`} s={`${s.decommissioned_cells} decommissioned`} />
             <Card k="Clean readings" v={fmt(s.clean_rows)} s={`of ${fmt(s.raw_rows)} raw`} />

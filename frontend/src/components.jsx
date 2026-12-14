@@ -11,12 +11,14 @@ export const Card = ({ k, v, s, cls = "" }) => (
 
 export function Table({ heads, rows, className = "" }) {
   return (
-    <table className={className}>
-      <thead><tr>{heads.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-      <tbody>
-        {rows.length ? rows : <tr><td colSpan={heads.length} className="muted">No records</td></tr>}
-      </tbody>
-    </table>
+    <div className="tbl-scroll">
+      <table className={className}>
+        <thead><tr>{heads.map((h) => <th key={h}>{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.length ? rows : <tr><td colSpan={heads.length} className="muted">No records</td></tr>}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

@@ -65,6 +65,8 @@ export default function Heatmap() {
       }
     });
     g.putImageData(img, 0, 0);
+    g.fillStyle = "#ffffff44";                      // Day 1 | Day 2 divider (288 intervals per day)
+    g.fillRect(288 * CW, 0, 1, cv.height);
     const X = (ts) => ((ts - data.t0) / data.step) * CW;
     rows.forEach(({ cell }, r) => {
       if (ov.maint) (prep.maint[cell.site] || []).forEach((m) => { g.fillStyle = "#3b9eff55"; g.fillRect(X(m.start_utc), r * CH, X(m.end_utc) - X(m.start_utc), CH); });
@@ -113,6 +115,13 @@ export default function Heatmap() {
         <span><i style={{ background: "#ffd54a" }} />Sleeping (watch)</span>
       </div>
       <div className="hm-wrap">
+        <div className="ruler" style={{ width: data.n_slots * CW }}>
+          {Array.from({ length: Math.ceil(data.n_slots / 72) }, (_, k) => (
+            <span key={k} className={k * 72 === 288 ? "day" : ""} style={{ left: k * 72 * CW }}>
+              {fmtTime(data.t0 + k * 72 * data.step, ist).slice(5, 16)}
+            </span>
+          ))}
+        </div>
         <canvas ref={canvas} onMouseMove={onMove} onMouseLeave={() => setTip(null)}
           onClick={(e) => { const L = locate(e); if (L) setSelected(L.row.cell.id); }} />
       </div>
