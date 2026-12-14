@@ -13,7 +13,11 @@ def _rows():
 
 def _read(db):
     c = sqlite3.connect(str(db))
-    return {(r[0], r[1]): r for r in c.execute("SELECT cell_id, ts, ingest_seq, dl_bytes_total, dup_n, conflict FROM readings")}
+    try:
+        return {(r[0], r[1]): r for r in c.execute(
+            "SELECT cell_id, ts, ingest_seq, dl_bytes_total, dup_n, conflict FROM readings")}
+    finally:
+        c.close()
 
 
 def test_highest_ingest_seq_wins_and_late_rows_kept(tmp_path):
@@ -68,6 +72,63 @@ def test_benchmark_aborts_when_a_worker_failed(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(RuntimeError, match="benchmark invalid"):
         benchmark.run_benchmark(tmp_path, tmp_path / "b.db", [4], 1)
+
+
+def _apply(db, batches):
+    from app.database import connect
+    from app.pipeline import UPSERT_SQL
+    conn = connect(db, fresh=True)
+    for b in batches:
+        conn.executemany(UPSERT_SQL, b)
+    conn.commit()
+    got = conn.execute("SELECT ingest_seq, dl_bytes_total, dup_n, conflict FROM readings").fetchall()
+    conn.close()
+    return got
+
+
+def test_reversed_batch_application_lower_seq_never_overwrites_higher(tmp_path):
+    # record tuple: cell, ts, seq, dl, prb, rrc, drops, attempts, avail, dup_n, conflict
+    high = [("A-1", 0, 105, 110, 1.0, 1, 0, 1, 300, 0, 0)]
+    low = [("A-1", 0, 101, 100, 1.0, 1, 0, 1, 300, 0, 0)]
+    in_order = _apply(tmp_path / "a.db", [low, high])
+    reversed_ = _apply(tmp_path / "b.db", [high, low])        # the higher sequence is applied first
+    assert in_order == reversed_ == [(105, 110, 1, 1)]        # winner kept either way; 1 duplicate, 1 conflict
+
+
+def test_duplicate_and_conflict_counters(tmp_path):
+    same = ("A-1", 0, 1, 100, 1.0, 1, 0, 1, 300, 0, 0)
+    same2 = ("A-1", 0, 2, 100, 1.0, 1, 0, 1, 300, 0, 0)      # identical values, higher seq: duplicate, no conflict
+    assert _apply(tmp_path / "c.db", [[same], [same2]]) == [(2, 100, 1, 0)]
+    diff = ("A-1", 0, 3, 999, 1.0, 1, 0, 1, 300, 0, 0)        # differing value: conflict
+    assert _apply(tmp_path / "d.db", [[same], [same2], [diff]]) == [(3, 999, 2, 1)]
+    folded = ("A-1", 0, 4, 100, 1.0, 1, 0, 1, 300, 2, 1)       # worker already folded 2 duplicates with a conflict
+    assert _apply(tmp_path / "e.db", [[same], [folded]]) == [(4, 100, 3, 1)]
+
+
+def test_one_and_four_workers_produce_identical_data_and_analytics(tmp_path):
+    import random
+
+    from app.analytics import analyze
+    rnd = random.Random(7)
+    rows, seq = [], 0
+    for cell in ("A-1", "A-2"):
+        c = 0
+        for slot in range(600):
+            c += rnd.randint(0, 50)
+            avail = 0 if 100 <= slot < 104 else 300
+            for _ in range(2 if rnd.random() < 0.1 else 1):          # ~10% duplicates (some conflicting)
+                seq += 1
+                rows.append(row(seq, slot, cell, c + (rnd.randint(1, 5) if _ else 0), avail=avail))
+    rnd.shuffle(rows)                                                # arrival order != event order
+    write_dataset(tmp_path, rows)
+    res = {}
+    for w in (1, 4):
+        st = ingest(tmp_path, tmp_path / f"w{w}.db", workers=w, batch_size=100)
+        assert st["multiprocessing_valid"] and st["worker_failures"] == 0
+        a = analyze(tmp_path / f"w{w}.db")["summary"]
+        res[w] = (st["digest"], st["clean_rows"], st["duplicate_rows"], st["conflicting_duplicates"], a["total_traffic_bytes"],
+                  a["counter_resets"], a["site_incidents"], a["mean_prb_pct"])
+    assert res[1] == res[4] and res[1][2] > 0
 
 
 def test_empty_prb_preserved_as_null():

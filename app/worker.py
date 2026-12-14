@@ -3,7 +3,8 @@ from . import config
 from .database import parse_ts
 
 _KNOWN = set()
-_IDX = tuple(range(9))   # positions of ingest_seq, ts, cell_id, dl_bytes_total, prb_util, rrc_conn, drop_calls, call_attempts, avail_sec
+# positions of ingest_seq, ts, cell_id, dl_bytes_total, prb_util, rrc_conn, drop_calls, call_attempts, avail_sec
+_IDX = tuple(range(9))
 
 
 def init_worker(known, idx):

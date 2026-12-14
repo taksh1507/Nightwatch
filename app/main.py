@@ -107,7 +107,8 @@ def create_app(db_path=None):
             "missing_intervals": sum(1 for t in range(s["t0"], s["t1"] + 1, config.SLOT_SEC)
                                      if t not in have and (info["decom_ts"] is None or t < info["decom_ts"])),
             "counter_resets": sum(1 for r in rows if r["is_reset"]),
-            "incidents": [dict(r) for r in c.execute("SELECT * FROM cell_incidents WHERE cell_id=? ORDER BY start_ts", (cell_id,))],
+            "incidents": [dict(r) for r in c.execute(
+                "SELECT * FROM cell_incidents WHERE cell_id=? ORDER BY start_ts", (cell_id,))],
             "sleeping": [dict(r) for r in c.execute("SELECT * FROM sleeping_cells WHERE cell_id=?", (cell_id,))],
         }
 

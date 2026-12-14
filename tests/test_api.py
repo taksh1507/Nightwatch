@@ -43,6 +43,14 @@ def test_endpoints(tmp_path):
     assert c.get(asset).status_code == 200
 
 
+def test_missing_frontend_build_gives_actionable_message(tmp_path, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "STATIC_DIR", tmp_path / "no_static")
+    c = TestClient(create_app(tmp_path / "x.db"))
+    r = c.get("/")
+    assert r.status_code == 503 and "npm run build" in r.text
+
+
 def test_missing_db_gives_503_not_stack_trace(tmp_path):
     c = TestClient(create_app(tmp_path / "none.db"))
     r = c.get("/api/summary")

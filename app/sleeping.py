@@ -98,6 +98,7 @@ def profile_candidates(db_path):
     """Read-only calibration report: candidate counts at 30/60 minutes and Day-1 activity distribution."""
     import itertools
     from collections import Counter
+
     from .database import connect
     conn = connect(db_path)
     t0, t1 = conn.execute("SELECT min(ts), max(ts) FROM readings").fetchone()
@@ -128,7 +129,8 @@ def profile_candidates(db_path):
     print("Streaks with Day-1 active >= 0.5:")
     for c, s in sorted(found, key=lambda x: -x[1]["day1_active_fraction"]):
         if s["day1_active_fraction"] >= 0.5:
-            print(f"  {c:9s} {s['duration_seconds'] // 60:4d}min d1_bytes/interval={s['day1_traffic_bytes'] // s['intervals']:>13,} "
+            print(f"  {c:9s} {s['duration_seconds'] // 60:4d}min "
+                  f"d1_bytes/interval={s['day1_traffic_bytes'] // s['intervals']:>13,} "
                   f"d1_active={s['day1_active_fraction']:.2f} "
                   f"rrc {s['rrc_day1_mean']}->{s['rrc_day2_mean']} avail={s['avail_mean_sec']} tier-if-config={s['tier']}")
     print("config:", config.SLEEP)
