@@ -9,3 +9,8 @@ __pycache__/
 *.db-shm
 output/
 data/*.csv
+
+# local working notes and tool output
+PROGRESS.md
+.coverage
+htmlcov/
