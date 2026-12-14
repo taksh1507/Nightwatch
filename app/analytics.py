@@ -1,4 +1,4 @@
-"""Event-time analytics over the deduplicated `readings` table (R3 traffic, R7 PRB) + orchestration of
+﻿"""Event-time analytics over the deduplicated `readings` table (R3 traffic, R7 PRB) + orchestration of
 incidents and sleeping-cell detection, summary and answers. Reads ORDER BY (cell_id, ts), never arrival order."""
 import itertools
 import json
@@ -46,7 +46,9 @@ def normalise_prb(value, vendor):
     return round(value * config.PRB_SCALE.get(vendor, 1.0), 6)
 
 
-def analyze(db_path=None):
+def analyze(db_path=None, min_incident_intervals=config.MIN_INCIDENT_INTERVALS):
+    """Compute all results from the readings in the DB. min_incident_intervals is the R5 threshold (consecutive down
+    intervals needed for an incident): 2 originally, 3 after the change request."""
     conn = connect(db_path)                      # reader
     wconn = connect(db_path)                     # writer for derived columns (WAL allows both)
     conn.executescript(ANALYSIS_SCHEMA)
@@ -82,7 +84,7 @@ def analyze(db_path=None):
         deltas = traffic_deltas([r[2] for r in rows])
         dl, av, rrc = [None] * n_slots, [None] * n_slots, [None] * n_slots
         base, psum = row_of[cell_id] * n_slots, []
-        for r, (d, is_reset) in zip(rows, deltas):
+        for r, (d, is_reset) in zip(rows, deltas, strict=True):
             i = (r[1] - t0) // step
             dl[i], av[i], rrc[i] = r[2], r[5], r[4]
             day[0 if i < config.DAY_SLOTS else 1] += d
@@ -104,7 +106,7 @@ def analyze(db_path=None):
             for i in range(max(0, -(-(info["decom"] - t0) // step)), n_slots):
                 if states[base + i] == MISSING:
                     states[base + i] = DECOM
-        for s, e, n in find_cell_incidents([(r[1], r[5]) for r in rows]):
+        for s, e, n in find_cell_incidents([(r[1], r[5]) for r in rows], min_len=min_incident_intervals):
             cell_incs.append((cell_id, info["site"], s, e, n))
             by_site[info["site"]].append((cell_id, s, e))
         maint = [False] * n_slots
@@ -146,7 +148,8 @@ def analyze(db_path=None):
         [(c, s, e["start_ts"], e["end_ts"], e["duration_seconds"], e["tier"], e["day1_traffic_bytes"], 0,
           e["rrc_day1_mean"], e["rrc_day2_mean"], e["avail_mean_sec"], json.dumps(e)) for c, s, e in sleeping])
 
-    q = lambda sql: conn.execute(sql).fetchone()
+    def q(sql):
+        return conn.execute(sql).fetchone()
     clean, empty_prb, dup_n, conflicts = q("SELECT count(*), sum(prb_raw IS NULL), sum(dup_n), sum(conflict) FROM readings")
     ing = json.loads((q("SELECT v FROM meta WHERE k='ingest'") or ["{}"])[0])
     cnt = defaultdict(int)
@@ -180,7 +183,7 @@ def analyze(db_path=None):
         "site_incidents_planned": planned, "site_incidents_unplanned": len(site_rows) - planned,
         "sleeping_high_confidence": len(high), "sleeping_high_cells": high,
         "sleeping_watchlist": len(watch), "sleeping_watchlist_cells": watch,
-        "t0": t0, "t1": t1, "n_slots": n_slots,
+        "t0": t0, "t1": t1, "n_slots": n_slots, "min_incident_intervals": min_incident_intervals,
     }
     answers = build_answers(summary)
     conn.execute("INSERT OR REPLACE INTO meta VALUES('summary', ?)", (json.dumps(summary),))
@@ -196,18 +199,21 @@ def analyze(db_path=None):
 
 
 def build_answers(s):
-    """Single place that assembles assessment answers from calculated results. The mapping of metrics to question
-    numbers MUST be verified against the assessment platform; unverified entries are flagged."""
+    """Single place that assembles assessment answers from calculated results. A1-A5 follow the assessment
+    platform's Answers page; A6/A7 belong to the locked change request and stay null until it is provided."""
+    mean_prb = s["mean_prb_pct"]
     return {
-        "generated_from": "processed_dataset", "status": "in_progress", "mapping_verified": False,
+        "generated_from": "processed_dataset", "status": "in_progress", "mapping_verified": True,
         "answers": {
-            "A1": s["clean_rows"],                                   # clean readings after R1 deduplication
-            "A2": round(s["total_traffic_gb"], 2),                   # total traffic, GB (1 GB = 1e9 bytes)
-            "A3": round(s["mean_prb_pct"], 2) if s["mean_prb_pct"] is not None else None,
-            "A4": {"planned": s["site_incidents_planned"], "unplanned": s["site_incidents_unplanned"]},
-            "A5": s["sleeping_high_cells"], "A6": None, "A7": None,
+            "A1": s["clean_rows"],                                   # clean readings left after R1
+            "A2": round(s["total_traffic_gb"], 2),                   # total traffic, all cells, 48 h, R3; 2 decimals
+            "A3": s["site_incidents_unplanned"],                     # unplanned incidents by R4, R5, R6 (site level)
+            "A4": round(mean_prb, 2) if mean_prb is not None else None,   # mean PRB %, all clean readings, R7; 2 dp
+            "A5": ", ".join(sorted(s["sleeping_high_cells"])),       # cell ids, comma separated
+            "A6": None,                                              # total traffic after the change (locked)
+            "A7": None,                                              # unplanned incidents after the change (locked)
         },
-        "notes": "A2-A4 ordering assumed from phase order; A6/A7 pending (A7 = locked change request).",
+        "notes": "A1-A5 mapped from the platform's Answers page. A6/A7 pending: they depend on the locked change request.",
         "supporting": {k: s[k] for k in ("raw_rows", "duplicate_rows", "conflicting_duplicates", "counter_resets",
                                          "empty_prb_readings", "cell_incidents", "site_incidents",
                                          "sleeping_watchlist")},

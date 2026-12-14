@@ -1,5 +1,6 @@
 """Paths and every tunable business threshold. The locked change request should only need edits here or in
 the isolated rule functions (incidents.py / analytics.py)."""
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,10 +11,13 @@ ANSWERS_PATH = OUTPUT_DIR / "answers.json"
 BENCH_PATH = OUTPUT_DIR / "benchmark.json"
 STATIC_DIR = ROOT / "static"
 
-# SQLite durability trade-off: synchronous=OFF skips fsync, so ingest is faster but a power loss or OS crash during a
-# run can corrupt/lose the DB. Acceptable here because output/nightwatch.db is fully rebuildable from the CSVs
-# (`run.py all`). Use "NORMAL" or "FULL" if the DB must survive crashes.
-SQLITE_SYNCHRONOUS = "OFF"
+# SQLite durability (WAL mode is always on). Default NORMAL: in WAL mode a crash cannot corrupt the DB; at worst the
+# most recent commits are lost. OFF skips fsync entirely (a crash can corrupt the file); FULL fsyncs every commit.
+# Measured here (interleaved, 5 runs, 1 worker): OFF 4.160 s, NORMAL 4.235 s, FULL 4.112 s median - differences are
+# within run-to-run noise, so the safer NORMAL is the default. Override: NIGHTWATCH_SQLITE_SYNC=OFF|NORMAL|FULL.
+SQLITE_SYNCHRONOUS = os.environ.get("NIGHTWATCH_SQLITE_SYNC", "NORMAL").upper()   # OFF | NORMAL | FULL
+if SQLITE_SYNCHRONOUS not in ("OFF", "NORMAL", "FULL"):
+    raise ValueError("NIGHTWATCH_SQLITE_SYNC must be OFF, NORMAL or FULL")
 
 # pipeline
 DEFAULT_BATCH_SIZE = 2000
@@ -26,7 +30,8 @@ SLOT_SEC = 300
 DAY_SLOTS = 288
 IST_OFFSET_SEC = 5 * 3600 + 30 * 60          # maintenance is IST, KPI is UTC
 BYTES_PER_GB = 1_000_000_000                 # R3: 1 GB = 1e9 bytes
-MIN_INCIDENT_INTERVALS = 2                   # R5
+MIN_INCIDENT_INTERVALS = 2                   # R5 (original rule)
+CHANGE_MIN_INCIDENT_INTERVALS = 3            # R5 after the change request: 3 consecutive down intervals
 PRB_SCALE = {"ALPHA": 1.0, "BRAVO": 1.0, "CHARLIE": 100.0}   # verified from data, see README
 
 # sleeping cells (calibrated from `python run.py profile`, see README)
