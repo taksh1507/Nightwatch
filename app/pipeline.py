@@ -51,6 +51,7 @@ def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_si
     totals, reasons, kept = Counter(), Counter(), []
     first = [None]
     nb = [0]
+    failures = []                                     # every worker/pool failure is recorded, never swallowed
 
     def handle(records, rejects, raw):
         if first[0] is None:
@@ -87,8 +88,9 @@ def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_si
                         b = inflight.pop(fut)
                         try:
                             res = fut.result()
-                        except Exception:             # worker/pool failure: idempotent in-process retry
+                        except Exception as exc:      # worker/pool failure: reported, then idempotent in-process retry
                             totals["batch_retries"] += 1
+                            failures.append(f"{type(exc).__name__}: {exc}"[:200])
                             res = process_batch(b)
                         handle(*res)
 
@@ -97,8 +99,9 @@ def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_si
                         drain(wait(list(inflight), return_when=FIRST_COMPLETED)[0])
                     try:
                         inflight[ex.submit(process_batch, b)] = b
-                    except Exception:
+                    except Exception as exc:          # pool already broken: reported, processed in-process
                         totals["batch_retries"] += 1
+                        failures.append(f"submit {type(exc).__name__}: {exc}"[:200])
                         handle(*process_batch(b))
                 while inflight:
                     drain(wait(list(inflight), return_when=FIRST_COMPLETED)[0])
@@ -113,6 +116,12 @@ def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_si
         "reject_reasons": dict(reasons), "clean_rows": clean, "duplicate_rows": dups, "conflicting_duplicates": conflicts,
         "elapsed_seconds": round(elapsed, 3), "rows_per_second": round(totals["raw"] / elapsed, 1),
         "first_result_seconds": round(first[0], 3) if first[0] else None, "batch_retries": totals["batch_retries"],
+        "worker_failures": len(failures), "worker_failure_samples": failures[:3],
+        # False when any batch had to fall back to the main process: such a run is NOT a valid multiprocessing run
+        "multiprocessing_valid": workers > 0 and not failures,
+        # elapsed covers: DB create, reference load, pool start, CSV read, parse, UPSERT writes, final commit.
+        # It excludes the post-run verification queries and the SHA-256 digest.
+        "elapsed_scope": "ingest only (excludes verification queries and digest)",
         "accounting_ok": totals["raw"] == totals["rejected"] + clean + dups, "digest": readings_digest(conn),
     }
     conn.execute("INSERT INTO pipeline_runs(worker_count,raw_rows,clean_rows,duplicate_rows,rejected_rows,"

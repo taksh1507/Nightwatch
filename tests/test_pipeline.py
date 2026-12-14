@@ -51,6 +51,25 @@ def test_invalid_rows_are_rejected_with_reason(tmp_path):
     assert set(st["reject_reasons"]) == {"bad_ts", "unknown_cell", "bad_dl_bytes", "bad_avail"}
 
 
+def test_pool_run_reports_no_failures_and_is_a_valid_multiprocessing_run(tmp_path):
+    write_dataset(tmp_path, _rows())
+    st = ingest(tmp_path, tmp_path / "m.db", workers=2, batch_size=2)
+    assert st["worker_failures"] == 0 and st["batch_retries"] == 0 and st["multiprocessing_valid"] is True
+    inline = ingest(tmp_path, tmp_path / "i.db", workers=0)
+    assert inline["multiprocessing_valid"] is False          # inline baseline is never reported as a pool run
+
+
+def test_benchmark_aborts_when_a_worker_failed(tmp_path, monkeypatch):
+    from app import benchmark
+    bad = {"worker_failures": 1, "batch_retries": 1, "worker_failure_samples": ["BrokenProcessPool"],
+           "multiprocessing_valid": False, "elapsed_seconds": 1.0, "rows_per_second": 1.0, "raw_rows": 1,
+           "clean_rows": 1, "duplicate_rows": 0, "rejected_rows": 0, "batch_size": 1, "digest": "x"}
+    monkeypatch.setattr(benchmark, "ingest", lambda *a, **k: dict(bad))
+    import pytest
+    with pytest.raises(RuntimeError, match="benchmark invalid"):
+        benchmark.run_benchmark(tmp_path, tmp_path / "b.db", [4], 1)
+
+
 def test_empty_prb_preserved_as_null():
     worker.init_worker({"A-1"}, tuple(range(9)))
     recs, rej, _ = worker.process_batch([(2, ["1", "2026-12-07T00:00:00Z", "A-1", "5", "", "3", "0", "1", "300"])])
