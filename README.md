@@ -6,6 +6,9 @@ Night Shift Handover assessment (DigiPlus IT). A bounded-memory, multi-process p
 5-minute KPI readings for 480 cells / 160 sites, calculates the assessment answers, detects incidents and sleeping
 cells, and serves a Network Operations Centre console.
 
+Detailed reports (system design, business rules, results, sleeping cells, benchmark, change request, testing,
+security/CI, API, limitations) are in [docs/](docs/README.md).
+
 ## Problem
 Raw readings arrive in arrival order with duplicates (some conflicting), late rows (up to 2 h), missing intervals,
 cumulative-counter resets, vendor-specific PRB units, decommissioned cells and planned maintenance. Everything is
