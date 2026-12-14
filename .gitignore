@@ -1,4 +1,6 @@
 .venv/
+frontend/node_modules/
+static/
 __pycache__/
 .pytest_cache/
 .env
