@@ -10,6 +10,11 @@ ANSWERS_PATH = OUTPUT_DIR / "answers.json"
 BENCH_PATH = OUTPUT_DIR / "benchmark.json"
 STATIC_DIR = ROOT / "static"
 
+# SQLite durability trade-off: synchronous=OFF skips fsync, so ingest is faster but a power loss or OS crash during a
+# run can corrupt/lose the DB. Acceptable here because output/nightwatch.db is fully rebuildable from the CSVs
+# (`run.py all`). Use "NORMAL" or "FULL" if the DB must survive crashes.
+SQLITE_SYNCHRONOUS = "OFF"
+
 # pipeline
 DEFAULT_BATCH_SIZE = 2000
 DEFAULT_WORKERS = 4
@@ -31,6 +36,10 @@ SLEEP = {
     "low_day1_active_frac": 0.50,
     "high_day1_active_frac": 0.80,
     "min_day1_coverage": 0.80,
+    # meaningful Day-1 VOLUME (bytes per 5-min interval over the matched window), not just activity frequency.
+    # Calibrated from `run.py profile`: real suspects >= 172 MB/interval, weak candidates <= 3.5 MB/interval.
+    "low_day1_bytes_per_interval": 1_000_000,
+    "high_day1_bytes_per_interval": 50_000_000,
     "high_rrc_ratio": 0.50,
     "high_requires_full_avail": True,
 }

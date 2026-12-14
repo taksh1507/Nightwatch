@@ -3,7 +3,12 @@ Day 2, at a time of day when the same cell carried real traffic on Day 1.
 
 False-positive guards: naturally quiet cells (Day-1 active fraction), missing readings (needs two real readings
 300 s apart), counter resets (never "frozen", excluded from baseline), outages (avail > 0; high tier needs 300),
-decommissioned cells (no post-decommission readings), maintenance windows (never frozen), RRC corroboration.
+decommissioned cells (no post-decommission readings), maintenance windows (never frozen), RRC corroboration,
+meaningful Day-1 volume (bytes per interval), not only how often the cell was active.
+
+Time boundaries: interval i is the 5 minutes ending at reading i. A streak of n frozen intervals is reported as
+start_ts = last reading before the counter froze, end_ts = last frozen reading, so duration = end_ts - start_ts = n * 300 s.
+The Day-1 window is the same span shifted back exactly 24 h.
 """
 from . import config
 
@@ -62,20 +67,25 @@ def detect_cell(dl, avail, rrc, maint, t0=0, params=None, day_slots=config.DAY_S
         n = b - a + 1
         lo, hi = a - day_slots, b - day_slots
         base = day1_baseline(dl, rrc, lo, hi)
-        if base["coverage"] < p["min_day1_coverage"] or base["active_frac"] < p["low_day1_active_frac"]:
+        bpi = base["traffic_bytes"] / n
+        if (base["coverage"] < p["min_day1_coverage"] or base["active_frac"] < p["low_day1_active_frac"]
+                or bpi < p["low_day1_bytes_per_interval"]):
             continue
         av = [avail[i] for i in range(a, b + 1)]
         rrc1, rrc2 = base["rrc_mean"], _mean(rrc[a:b + 1])
         rrc_drop = rrc1 is not None and rrc1 > 0 and rrc2 is not None and rrc2 <= p["high_rrc_ratio"] * rrc1
         full = all(x >= config.SLOT_SEC for x in av)
         high = (n >= p["high_min_slots"] and base["active_frac"] >= p["high_day1_active_frac"] and rrc_drop
+                and bpi >= p["high_day1_bytes_per_interval"]
                 and (full or not p["high_requires_full_avail"]))
         out.append({
             "tier": "high" if high else "low",
             "start_ts": t0 + (a - 1) * config.SLOT_SEC,        # last reading before the counter froze
             "end_ts": t0 + b * config.SLOT_SEC, "duration_seconds": n * config.SLOT_SEC, "intervals": n,
-            "day1_window_start_ts": t0 + lo * config.SLOT_SEC, "day1_window_end_ts": t0 + hi * config.SLOT_SEC,
-            "day1_traffic_bytes": base["traffic_bytes"], "day2_traffic_bytes": 0,
+            # Day-1 window = the same n intervals exactly 24 h earlier: [start_ts - 24h, end_ts - 24h]
+            "day1_window_start_ts": t0 + (lo - 1) * config.SLOT_SEC, "day1_window_end_ts": t0 + hi * config.SLOT_SEC,
+            "day1_traffic_bytes": base["traffic_bytes"], "day1_bytes_per_interval": round(bpi),
+            "day2_traffic_bytes": 0,
             "day1_active_fraction": round(base["active_frac"], 3), "day1_coverage": round(base["coverage"], 3),
             "rrc_day1_mean": None if rrc1 is None else round(rrc1, 3),
             "rrc_day2_mean": None if rrc2 is None else round(rrc2, 3),
@@ -118,7 +128,8 @@ def profile_candidates(db_path):
     print("Streaks with Day-1 active >= 0.5:")
     for c, s in sorted(found, key=lambda x: -x[1]["day1_active_fraction"]):
         if s["day1_active_fraction"] >= 0.5:
-            print(f"  {c:9s} {s['duration_seconds'] // 60:4d}min d1_active={s['day1_active_fraction']:.2f} "
+            print(f"  {c:9s} {s['duration_seconds'] // 60:4d}min d1_bytes/interval={s['day1_traffic_bytes'] // s['intervals']:>13,} "
+                  f"d1_active={s['day1_active_fraction']:.2f} "
                   f"rrc {s['rrc_day1_mean']}->{s['rrc_day2_mean']} avail={s['avail_mean_sec']} tier-if-config={s['tier']}")
     print("config:", config.SLEEP)
     conn.close()
