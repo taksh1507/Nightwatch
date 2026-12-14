@@ -143,7 +143,16 @@ def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_si
                  "elapsed_seconds,rows_per_second,detail) VALUES(?,?,?,?,?,?,?,?)",
                  (workers, stats["raw_rows"], clean, dups, stats["rejected_rows"], stats["elapsed_seconds"],
                   stats["rows_per_second"], json.dumps(stats)))
-    conn.execute("INSERT OR REPLACE INTO meta VALUES('ingest', ?)", (json.dumps(stats),))
+    shown = stats
+    if append:
+        # keep the full ingest's timing/throughput; the console must not show a 96-row append as "the" ingest run
+        shown = dict(prior)
+        shown.update({k: stats[k] for k in ("raw_rows", "rejected_rows", "clean_rows", "duplicate_rows",
+                                            "conflicting_duplicates", "accounting_ok", "digest")})
+        shown["late_files"] = prior.get("late_files", []) + [{
+            "source": source, "rows": totals["raw"] - prior["raw_rows"], "elapsed_seconds": stats["elapsed_seconds"],
+            "clean_rows_after": clean, "worker_failures": len(failures)}]
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('ingest', ?)", (json.dumps(shown),))
     conn.commit()
     conn.close()
     return stats

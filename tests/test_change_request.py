@@ -72,6 +72,21 @@ def test_late_rows_fill_gaps_and_higher_seq_replaces(tmp_path):
     assert st["raw_rows"] == 4 + 3 and st["accounting_ok"] and st["append"] is True
 
 
+def test_append_keeps_main_ingest_timing_and_records_late_file(tmp_path):
+    db = _base(tmp_path)
+    c = sqlite3.connect(str(db))
+    main = json.loads(c.execute("SELECT v FROM meta WHERE k='ingest'").fetchone()[0])
+    c.close()
+    _late(tmp_path, [row(50, 2, "A-1", 300)])
+    ingest(tmp_path, db, workers=0, source="kpi_late.csv", append=True)
+    c = sqlite3.connect(str(db))
+    shown = json.loads(c.execute("SELECT v FROM meta WHERE k='ingest'").fetchone()[0])
+    c.close()
+    assert shown["elapsed_seconds"] == main["elapsed_seconds"] and shown["workers"] == main["workers"]  # not the append's
+    assert shown["raw_rows"] == main["raw_rows"] + 1 and shown["accounting_ok"] is True
+    assert [f["source"] for f in shown["late_files"]] == ["kpi_late.csv"] and shown["late_files"][0]["rows"] == 1
+
+
 def test_late_row_with_lower_seq_cannot_replace_existing(tmp_path):
     db = _base(tmp_path)
     _late(tmp_path, [row(1, 1, "A-1", 999)])                               # seq 1 < existing seq 2 for that slot
