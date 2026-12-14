@@ -1,4 +1,4 @@
-RECEIPT: <paste the assessment receipt here, replacing this whole line>
+﻿RECEIPT: <paste the assessment receipt here, replacing this whole line>
 
 # Nightwatch: Network Intelligence and Incident Monitoring
 
@@ -34,8 +34,11 @@ is drawn on an HTML5 canvas, not as DOM elements.
 
 ## Requirements
 * **Python 3.10+** (tested with 3.14.5) and pip: FastAPI, Uvicorn, pytest, httpx (`requirements.txt`).
-* **Node.js 20.19+ / npm** (tested with Node 24.16.0, npm 11.13): only to build the React console in `frontend/`
-  (React 19, Vite 8). `static/` is git-ignored, so the build step below is required before serving the console.
+* **Node.js 20.19+ / npm** (Vite 8's minimum). Tested with Node 24.16.0 / npm 11.13, and CI uses Node 24. Needed only to
+  build the React console in `frontend/` (React 19, Vite 8). `static/` is git-ignored, so the build is required before
+  serving the console; `run.py serve` stops with a clear message if it is missing.
+* Python versions are pinned in `requirements.txt` (verified on Python 3.14.5); `requirements-dev.txt` adds pytest-cov,
+  ruff, bandit and pip-audit.
 
 ## Install and run (Windows PowerShell; on Linux/macOS use `python3`)
 Requires Python 3.10+. On this machine `python` is a Microsoft Store stub, so the commands use the `py -3` launcher.
@@ -46,10 +49,14 @@ py -3 -m pip install -r requirements.txt
 py -3 run.py all --workers 4          # ingest + analyze, writes output\nightwatch.db and output\answers.json
 py -3 run.py benchmark --runs 5       # measured 1 vs 4 workers, writes output\benchmark.json
 py -3 run.py profile                  # sleeping-cell calibration report
-# build the React console into .\static (Node 18+ required; static\ is git-ignored)
-cd frontend ; npm install ; npm run build ; cd ..
+py -3 run.py change                   # change request: append data\kpi_late.csv + 3-interval incident rule
+# build the React console into .\static (Node 20.19+; static\ is git-ignored)
+cd frontend ; npm ci ; npm run build ; cd ..
 py -3 run.py serve --port 8000        # console at http://127.0.0.1:8000
-py -3 -m pytest -q                    # tests (the API test needs the built console)
+py -3 -m pytest -q                    # tests: synthetic fixtures only; the API test needs the built console
+py -3 -m pip install -r requirements-dev.txt          # optional quality/security tools
+py -3 -m pytest -q --cov=app          # coverage
+py -3 -m ruff check . ; py -3 -m bandit -q -r app run.py ; py -3 -m pip_audit -r requirements.txt
 ```
 Other commands: `py -3 run.py ingest --workers 1`, `py -3 run.py ingest --workers 0` (inline baseline), `py -3 run.py analyze`.
 UI development with hot reload (API running on :8000): `cd frontend ; npm run dev`.
@@ -68,8 +75,19 @@ UI development with hot reload (API running on :8000): `cd frontend ; npm run de
 | Site incidents planned / unplanned | 6 / 20 (48 cell incidents) |
 | High-confidence sleeping cells | MH3238-2, MH5823-3, MH6256-1, MH8496-3 |
 
-`output/answers.json` maps these to A1..A7. **The mapping of metrics to question numbers is provisional**
-(`mapping_verified: false`): confirm each against the assessment platform. A7 (locked change request) is pending.
+output/answers.json maps these to the platform's Answers page (mapping verified against its question text):
+
+| Answer | Question | Value |
+|---|---|---|
+| A1 | Clean readings (after R1) | 272503 |
+| A2 | Total traffic, GB, 2 decimals (R3) | 63695.55 |
+| A3 | Unplanned incidents (R4, R5, R6) | 20 |
+| A4 | Mean PRB %, 2 decimals (R7) | 42.06 |
+| A5 | Sleeping cells, comma separated | MH3238-2, MH5823-3, MH6256-1, MH8496-3 |
+| A6 | Total traffic after the change, GB | 63702.53 |
+| A7 | Unplanned incidents after the change | 17 |
+
+A1 and A2 match what was already entered on the platform. The receipt must be regenerated after any answer changes.
 
 ## Data dictionary discrepancy
 The assignment's dictionary describes the PRB unit per vendor incorrectly (it says BRAVO is a ratio and CHARLIE a
@@ -121,47 +139,80 @@ Evidence per suspect is stored and shown: start/end (start is the last reading b
 Day 1 and Day 2 traffic, RRC comparison, availability. Suspects are not confirmed hardware faults.
 
 ## Benchmark (measured on this machine: 16 logical CPUs, Windows, Python 3.14.5)
-Same code, input, batch size (2000) and DB settings; fresh DB per run after one warm-up run; median of 5 runs.
 **Timed span:** DB creation, reference loading, pool start-up, CSV read, parse, SQLite UPSERT writes and the final
-commit. It **excludes** the post-run verification queries and the SHA-256 digest. Outputs were identical for 1 and 4
-workers (same digest and same analytics; `identical_outputs: true` in `output/benchmark.json`), with 0 worker failures.
+commit. It **excludes** the post-run verification queries and the SHA-256 digest. Every run uses a fresh DB.
+Outputs were identical for every configuration tested (same digest `b1cfa972...8dd06`, 272,503 clean rows, 5,470
+duplicates, 2,163 conflicting) with 0 worker failures and 0 batch retries.
+
+**Official benchmark** (`run.py benchmark --runs 5`, batch 2000, `synchronous=NORMAL`, one warm-up run):
 
 | Workers | Per-run seconds | Median | Rows/s (median) |
 |---|---|---|---|
-| 1 | 3.548, 3.564, 3.551, 3.584, 3.580 | 3.564 s | 77,995 |
-| 4 | 4.096, 4.028, 4.233, 4.163, 4.157 | 4.157 s | 66,869 |
+| 1 | 3.780, 6.563, 6.940, 6.775, 7.759 | 6.775 s | 41,029 |
+| 4 | 7.265, 6.504, 4.814, 4.761, 5.013 | 5.013 s | 55,450 |
 
-**Honest reading:** four workers were about 14 % *slower* than one (speedup 0.86x). The single main process still reads
-and parses CSV rows, pickles batches and is the only SQLite writer, so the parallel part (validation and in-batch
-dedupe) is a small share of the work for 278k rows, and process start-up and inter-process transfer cost more than they
-save. Earlier, noisier runs on the same machine (before this pass) showed anywhere from 1.6x faster to 2x slower,
-which is why the benchmark now uses 5 runs. Rerun `py -3 run.py benchmark --runs 5` to measure on your machine.
+**These numbers are not trustworthy as a speed-up claim.** On this machine run times are bimodal: the same code takes
+about 3.5-4 s in some runs and 6.5-8 s in others, for inline, 1-worker and 4-worker runs alike (the cause was not
+identified; likely OS/CPU scheduling or antivirus scanning). Earlier benchmark sets on the same machine gave 1 worker
+3.564 s vs 4 workers 4.157 s (0.86x) and 6.416 s vs 4.060 s, i.e. the ordering flips between sets. Measured honestly:
+**no reliable speed-up from 4 workers was demonstrated**; fast-mode runs of 1 and 4 workers are within about 10 % of
+each other (best runs: 3.5-3.9 s for inline/1 worker, 3.9-4.4 s for 4 workers).
 
+**Where the time goes** (cProfile of one inline run, profiler overhead inflates Python-level costs): CSV read alone is
+about 0.2 s (plain `csv.reader`); worker computation (`process_batch`: parse, validate, in-batch dedupe) is about a third
+of ingest time; SQLite upserts and batching are most of the rest; the digest (excluded from timing) about 0.6 s. Because
+the main process still reads the CSV, pickles batches and is the only SQLite writer, only the validation/parse third
+can run in parallel, and process start-up plus pickling cost about as much as they save at 278k rows.
+
+**Batch size and sync experiments** (interleaved round-robin, 5 rounds, temporary DBs; medians in seconds, best run in
+brackets): inline/batch 2000 4.49 (3.62); 1 worker batch 2000 4.16 (3.76), batch 10000 4.36 (3.51); 4 workers batch 2000
+7.74 (4.38), batch 5000 4.23 (3.92), batch 10000 5.00 (3.86). SQLite `synchronous` with 1 worker, batch 2000: OFF 4.16,
+NORMAL 4.24, FULL 4.11. No batch size or sync mode was measurably better than the others given the noise, so batch size
+stays at 2000 and the default `synchronous` is **NORMAL** (safer: in WAL mode a crash cannot corrupt the DB), at
+about 2 % measured cost, within noise. `NIGHTWATCH_SQLITE_SYNC=OFF` is available.
 **Worker failures are never hidden.** If a worker or the pool fails, the batch is retried once in the main process, the
 failure is counted (`worker_failures`, `batch_retries`, sample messages) and the run is marked
 `multiprocessing_valid: false`. `run.py benchmark` aborts with an error in that case instead of reporting a
 multiprocessing result. `--workers 0` is an inline (no pool) baseline and is never reported as a pool run.
 
 ## Tests
-`py -3 -m pytest -q` runs 34 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
+`py -3 -m pytest -q` runs 48 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
 counter resets, first reading, gaps, empty PRB, vendor normalisation, decommission handling, down streaks, transitive
 merge, touching incidents, IST conversion, maintenance containment, naturally quiet cells, sleeping false positives,
 worker-failure reporting, filtered traffic totals and the REST endpoints/console.
 
-## Change request
-Pending: not yet provided at the time of writing. Rules live in `app/config.py`, `app/incidents.py` and
-`app/analytics.py`; the clean readings are preserved in SQLite so results can be recalculated with `run.py analyze`.
+## Change request (applied)
+The change request had two parts, both applied **incrementally** on top of the finished database (the 278k-row feed is
+not read again): `py -3 run.py change` (late file expected at `data\kpi_late.csv`, git-ignored).
+1. **Late rows** (`kpi_late.csv`, 96 rows, `ingest_seq` 1062072 and up, more than 2 h late). They go through the same
+   conditional UPSERT, so R1 still decides (highest `ingest_seq` wins) and R2 keeps them by event time. Result: **72
+   rows filled gaps** and **24 replaced readings that were already present** (counted as duplicates/conflicts);
+   clean readings 272,503 -> 272,575, raw rows 278,069, accounting still balances.
+2. **New R5 rule:** an incident now needs **3** consecutive down intervals (was 2). Only this threshold changed
+   (`config.CHANGE_MIN_INCIDENT_INTERVALS`); original rule and results remain reproducible (`config.MIN_INCIDENT_INTERVALS`,
+   `run.py all`). Everything else (R4 down = `avail_sec == 0`, exact 300 s spacing, site merge, R6 planned test) is unchanged.
 
+| Result | Before change | Late rows only (old 2-rule) | After both |
+|---|---|---|---|
+| Total traffic, GB | 63,695.55 | | **63,702.53 (A6)** |
+| Unplanned site incidents | 20 | 21 | **17 (A7)** |
+| Planned site incidents | 6 | | 6 |
+| Cell incidents | 48 | 51 | 47 |
+
+A1-A5 are the pre-change answers and are kept unchanged (`meta.answers_before_change`). The high-confidence sleeping
+cells are unchanged by the late rows. Cross-check: rebuilding from scratch on one combined file (original + late) gave
+the same data digest and the same A6/A7. Tests: `tests/test_change_request.py` (9 tests: rule threshold, late fills,
+higher-seq replace, lower-seq cannot replace, append without a database, end-to-end A6/A7, not applied twice).
+The pre-change database is kept as `output\nightwatch_before_change.db` (git-ignored).
 ## Known limitations and omissions
-* SQLite runs with `synchronous=OFF` for speed (set in `app/config.py`): a power loss or OS crash mid-run could corrupt
-  the DB. It is fully rebuildable from the CSVs with `run.py all`; use `NORMAL`/`FULL` if durability matters.
+* SQLite defaults to `synchronous=NORMAL` with WAL (`NIGHTWATCH_SQLITE_SYNC` overrides). `OFF` is faster in theory but a\n  crash could corrupt the file; the DB is rebuildable from the CSVs with `run.py all` either way.
 * Sleeping-cell thresholds are calibrated on this dataset's Day 1 / Day 2 and are not a general model.
 * Analytics run after ingestion completes; no continuously finalising stream output.
-* Question-to-metric mapping for A2-A4 is provisional (see above).
+* The receipt is not generated by this project: it must be produced on the assessment platform and pasted on line 1.
 * Benchmark speedup is not reliable at this data size (see above).
 * Cell-level planned/unplanned counts are also stored (18 planned of 48) but the site-level count is the headline.
 * Heatmap shows availability states with maintenance, incident and sleeping overlays; traffic/PRB layers are shown per
   cell in the detail panel only. No geographic map (no coordinates in the data).
 * Not implemented, by design: authentication, ORM, machine learning, external services.
 * The frontend was first written as vanilla JS and then rewritten in React at the company's request. `static/` is not
-  committed: Node 18+ and `npm run build` are required to produce it before the console can be served.
+  committed: Node 20.19+ and `npm ci && npm run build` are required to produce it before the console can be served.
