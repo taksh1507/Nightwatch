@@ -33,7 +33,11 @@ Layout: `app/` (config, database, worker, pipeline, analytics, incidents, sleepi
 `npm run build`, git-ignored), `tests/`, `run.py` (CLI), `output/` (generated DB, answers.json, benchmark.json).
 
 The console is a React single-page app (the company standard). It reads only the REST API, and the 480 x 576 heatmap
-is drawn on an HTML5 canvas, not as DOM elements.
+is drawn on an HTML5 canvas, not as DOM elements. The interface is a light "operations centre" design: a left navigation
+rail, six views (Overview, Network Heatmap, Incidents, Sleeping Cells, Pipeline & Performance, Assessment Answers),
+Apache ECharts for every chart (one reusable wrapper with tooltips, fullscreen and PNG/CSV export), shared filters that
+cross-link the views, and a right-hand investigation drawer for cells, incidents and sleeping candidates. Design tokens
+live in `frontend/src/styles.css` (`:root`) and `frontend/src/theme.js`. Every value shown comes from the API.
 
 ## Requirements
 * **Python 3.10+** (tested with 3.14.5) and pip: FastAPI, Uvicorn, pytest, httpx (`requirements.txt`).
@@ -179,7 +183,7 @@ failure is counted (`worker_failures`, `batch_retries`, sample messages) and the
 multiprocessing result. `--workers 0` is an inline (no pool) baseline and is never reported as a pool run.
 
 ## Tests
-`py -3 -m pytest -q` runs 49 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
+`py -3 -m pytest -q` runs 56 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
 counter resets, first reading, gaps, empty PRB, vendor normalisation, decommission handling, down streaks, transitive
 merge, touching incidents, IST conversion, maintenance containment, naturally quiet cells, sleeping false positives,
 worker-failure reporting, filtered traffic totals and the REST endpoints/console.

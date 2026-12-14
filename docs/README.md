@@ -11,13 +11,13 @@ documents hold the detail.
 | [SLEEPING_CELLS.md](SLEEPING_CELLS.md) | detector method, thresholds, calibration, full evidence for the four cells |
 | [PIPELINE_AND_BENCHMARK.md](PIPELINE_AND_BENCHMARK.md) | pipeline behaviour, timing boundaries, benchmark, bottlenecks, batch and sync experiments |
 | [CHANGE_REQUEST.md](CHANGE_REQUEST.md) | late rows and the 3-interval rule: implementation, effect, verification |
-| [TESTING_AND_QA.md](TESTING_AND_QA.md) | 49 tests, coverage, runtime and browser verification |
+| [TESTING_AND_QA.md](TESTING_AND_QA.md) | 56 tests, coverage, runtime and browser verification |
 | [SECURITY_AND_CI.md](SECURITY_AND_CI.md) | GitHub Actions, scan findings and fixes, dependency pinning, what is not published |
 | [API_REFERENCE.md](API_REFERENCE.md) | REST endpoints and parameters |
 | [LIMITATIONS_AND_DECISIONS.md](LIMITATIONS_AND_DECISIONS.md) | decision log and honest limitations |
 
 ## Status at the time of writing
-* Code, tests (49 passing), lint, Bandit, pip-audit and npm audit are clean.
+* Code, tests (56 passing), lint, Bandit, pip-audit and npm audit are clean.
 * Answers A1 to A7 are calculated; A1 to A5 are pre-change, A6 and A7 follow the change request.
 * **Open for the owner:** paste the assessment receipt on README line 1, enter the answers on the platform, and check
   that the GitHub Actions run passes after the push (it has not run yet).

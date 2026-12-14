@@ -99,7 +99,7 @@ has six views: Overview, Heatmap, Incidents, Sleeping cells, Pipeline and Answer
 * **Answers:** the seven answers, the change-request effect and supporting counts.
 
 ## 6. Quality and delivery
-Tests (49), lint, security scans and CI are described in [TESTING_AND_QA.md](TESTING_AND_QA.md) and
+Tests (56), lint, security scans and CI are described in [TESTING_AND_QA.md](TESTING_AND_QA.md) and
 [SECURITY_AND_CI.md](SECURITY_AND_CI.md). Measured performance is in
 [PIPELINE_AND_BENCHMARK.md](PIPELINE_AND_BENCHMARK.md).
 

@@ -1,7 +1,7 @@
 ﻿# Testing and QA Report
 
 ## Result
-`py -3 -m pytest -q`: **49 passed, 0 failed, 0 skipped.** Coverage (`--cov=app`): **88 %** (673 statements, 84 missed).
+`py -3 -m pytest -q`: **56 passed, 0 failed, 0 skipped.** Coverage (`--cov=app`): **88 %** (673 statements, 84 missed).
 Lowest coverage: `benchmark.py` 47 % (timing harness, exercised by the real benchmark runs and one abort test) and
 `sleeping.py` 62 % (the calibration `profile` report is untested printing; the detector itself is covered).
 Tests use small synthetic fixtures only, so they run without the confidential CSVs (also in CI).
