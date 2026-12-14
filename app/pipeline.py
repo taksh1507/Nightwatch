@@ -1,0 +1,125 @@
+"""Streaming ingestion: csv iterator -> bounded batches -> worker processes -> single SQLite writer (R1, R2).
+
+Dedup is a commutative max(ingest_seq) per (cell_id, ts), so worker completion order cannot change the result.
+No traffic/incident logic runs here; those are computed later in event-time order from the clean table.
+"""
+import csv
+import json
+import time
+from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from pathlib import Path
+
+from . import config
+from .database import connect, load_reference, readings_digest
+from .worker import init_worker, process_batch
+
+EXPECTED_COLS = ("ingest_seq", "ts", "cell_id", "dl_bytes_total", "prb_util",
+                 "rrc_conn", "drop_calls", "call_attempts", "avail_sec")
+_VALUE_COLS = ("dl_bytes_total", "prb_raw", "rrc_conn", "drop_calls", "call_attempts", "avail_sec")
+_ALL_COLS = ("cell_id", "ts", "ingest_seq") + _VALUE_COLS + ("dup_n", "conflict")
+
+# Stored values are replaced only when excluded.ingest_seq > readings.ingest_seq (CASE keeps the old value otherwise,
+# so losing duplicates are still counted and compared for conflicts).
+_SETS = ["ingest_seq = CASE WHEN excluded.ingest_seq > readings.ingest_seq THEN excluded.ingest_seq ELSE readings.ingest_seq END"]
+_SETS += [f"{c} = CASE WHEN excluded.ingest_seq > readings.ingest_seq THEN excluded.{c} ELSE readings.{c} END"
+          for c in _VALUE_COLS]
+_DIFF = " OR ".join(f"readings.{c} IS NOT excluded.{c}" for c in _VALUE_COLS)
+_SETS.append("dup_n = readings.dup_n + excluded.dup_n + 1")
+_SETS.append(f"conflict = CASE WHEN readings.conflict = 1 OR excluded.conflict = 1 OR {_DIFF} THEN 1 ELSE 0 END")
+UPSERT_SQL = (f"INSERT INTO readings({','.join(_ALL_COLS)}) VALUES({','.join('?' * len(_ALL_COLS))}) "
+              f"ON CONFLICT(cell_id, ts) DO UPDATE SET {', '.join(_SETS)}")
+
+
+def _batches(reader, batch_size):
+    batch = []
+    for line_no, row in enumerate(reader, start=2):
+        batch.append((line_no, row))
+        if len(batch) >= batch_size:
+            yield batch
+            batch = []
+    if batch:
+        yield batch
+
+
+def ingest(data_dir=None, db_path=None, workers=config.DEFAULT_WORKERS, batch_size=config.DEFAULT_BATCH_SIZE):
+    """Stream kpi_5min.csv into SQLite. workers=0 runs inline (no pool) as a baseline. Returns run statistics."""
+    data_dir = Path(data_dir or config.DATA_DIR)
+    t0 = time.perf_counter()
+    conn = connect(db_path, fresh=True)
+    known = load_reference(conn, data_dir)
+    totals, reasons, kept = Counter(), Counter(), []
+    first = [None]
+    nb = [0]
+
+    def handle(records, rejects, raw):
+        if first[0] is None:
+            first[0] = time.perf_counter() - t0
+        conn.executemany(UPSERT_SQL, records)
+        totals["raw"] += raw
+        totals["rejected"] += len(rejects)
+        for line_no, reason, sample in rejects:
+            reasons[reason] += 1
+            if len(kept) < 1000:
+                kept.append((line_no, reason, sample))
+        nb[0] += 1
+        if nb[0] % config.COMMIT_EVERY_BATCHES == 0:
+            conn.commit()
+
+    with open(data_dir / "kpi_5min.csv", newline="", encoding="utf-8") as f:
+        reader = csv.reader(f)
+        header = [h.strip() for h in next(reader)]
+        missing = [c for c in EXPECTED_COLS if c not in header]
+        if missing:
+            raise SystemExit(f"kpi_5min.csv is missing columns: {missing}")
+        idx = tuple(header.index(c) for c in EXPECTED_COLS)
+        init_worker(known, idx)                       # inline path and in-process retries
+        if workers <= 0:
+            for b in _batches(reader, batch_size):
+                handle(*process_batch(b))
+        else:
+            limit = max(1, config.MAX_IN_FLIGHT_MULTIPLIER * workers)
+            with ProcessPoolExecutor(max_workers=workers, initializer=init_worker, initargs=(known, idx)) as ex:
+                inflight = {}
+
+                def drain(done):
+                    for fut in done:
+                        b = inflight.pop(fut)
+                        try:
+                            res = fut.result()
+                        except Exception:             # worker/pool failure: idempotent in-process retry
+                            totals["batch_retries"] += 1
+                            res = process_batch(b)
+                        handle(*res)
+
+                for b in _batches(reader, batch_size):
+                    while len(inflight) >= limit:
+                        drain(wait(list(inflight), return_when=FIRST_COMPLETED)[0])
+                    try:
+                        inflight[ex.submit(process_batch, b)] = b
+                    except Exception:
+                        totals["batch_retries"] += 1
+                        handle(*process_batch(b))
+                while inflight:
+                    drain(wait(list(inflight), return_when=FIRST_COMPLETED)[0])
+
+    conn.executemany("INSERT INTO rejects VALUES(?,?,?)", kept)
+    conn.commit()
+    elapsed = time.perf_counter() - t0
+    clean = conn.execute("SELECT count(*) FROM readings").fetchone()[0]
+    dups, conflicts = conn.execute("SELECT coalesce(sum(dup_n),0), coalesce(sum(conflict),0) FROM readings").fetchone()
+    stats = {
+        "workers": workers, "batch_size": batch_size, "raw_rows": totals["raw"], "rejected_rows": totals["rejected"],
+        "reject_reasons": dict(reasons), "clean_rows": clean, "duplicate_rows": dups, "conflicting_duplicates": conflicts,
+        "elapsed_seconds": round(elapsed, 3), "rows_per_second": round(totals["raw"] / elapsed, 1),
+        "first_result_seconds": round(first[0], 3) if first[0] else None, "batch_retries": totals["batch_retries"],
+        "accounting_ok": totals["raw"] == totals["rejected"] + clean + dups, "digest": readings_digest(conn),
+    }
+    conn.execute("INSERT INTO pipeline_runs(worker_count,raw_rows,clean_rows,duplicate_rows,rejected_rows,"
+                 "elapsed_seconds,rows_per_second,detail) VALUES(?,?,?,?,?,?,?,?)",
+                 (workers, stats["raw_rows"], clean, dups, stats["rejected_rows"], stats["elapsed_seconds"],
+                  stats["rows_per_second"], json.dumps(stats)))
+    conn.execute("INSERT OR REPLACE INTO meta VALUES('ingest', ?)", (json.dumps(stats),))
+    conn.commit()
+    conn.close()
+    return stats
