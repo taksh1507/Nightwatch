@@ -32,7 +32,8 @@ def run_benchmark(data_dir, db_path, workers_list=(1, 4), runs=3):
     ws = list(workers_list)
     identical = (len({frozenset(d) for d in digests.values()}) == 1 and all(len(d) == 1 for d in digests.values())
                  and all(analytic[w] == analytic[ws[0]] for w in ws))
-    out = {"results": results, "identical_outputs": identical,
+    import os
+    out = {"cpu_count": os.cpu_count(), "results": results, "identical_outputs": identical,
            "speedup_vs_first": {str(w): round(results[str(ws[0])]["median_seconds"] / results[str(w)]["median_seconds"], 3)
                                 for w in ws},
            "note": "median of repeated runs; fresh DB each run after one warm-up run; wall-clock includes pool startup, "
