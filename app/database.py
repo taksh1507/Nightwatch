@@ -52,7 +52,7 @@ def connect(db_path=None, fresh=False):
                 p.unlink()
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute(f"PRAGMA synchronous={config.SQLITE_SYNCHRONOUS}")
     conn.executescript(SCHEMA)
     return conn
 

@@ -31,7 +31,11 @@ def test_endpoints(tmp_path):
     d = c.get("/api/cells/A-1").json()
     assert d["cell"]["site_id"] == "S1" and len(d["readings"]) == 8 and d["incidents"][0]["planned"] == 1
     assert c.get("/api/cells/NOPE").status_code == 404
-    assert c.get("/api/traffic").json()["total_bytes"] > 0
+    allt = c.get("/api/traffic").json()
+    assert allt["total_bytes"] == 700 + 70 and allt["counter_resets"] == 0         # A-1: 0..700 step 100; A-2: 0..70 step 10
+    one = c.get("/api/traffic?cell_id=A-2").json()                                 # filtered totals follow the filter
+    assert one["total_bytes"] == 70 and one["readings"] == 8 and sum(h["bytes"] for h in one["hourly"]) == 70
+    assert c.get("/api/traffic?site=S1").json()["total_bytes"] == 770
     assert c.get("/api/sleeping-cells").status_code == 200
     page = c.get("/").text
     assert "Nightwatch" in page and 'id="root"' in page                      # React mount point

@@ -3,7 +3,7 @@ incidents and sleeping-cell detection, summary and answers. Reads ORDER BY (cell
 import itertools
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import config
 from .database import ANALYSIS_SCHEMA, connect
@@ -26,6 +26,17 @@ def traffic_deltas(counters):
             out.append((v, True))
         prev = v
     return out
+
+
+def _pick(counter, p):
+    """Percentile (same index rule as sorted(list)[int(p*n)]) from a value->count Counter."""
+    n = sum(counter.values())
+    target = min(n - 1, int(p * n))
+    seen = 0
+    for value in sorted(counter):
+        seen += counter[value]
+        if seen > target:
+            return value
 
 
 def normalise_prb(value, vendor):
@@ -53,7 +64,7 @@ def analyze(db_path=None):
     day = [0, 0]
     resets = post_decom = 0
     prb_parts, prb_n = [], 0
-    v_raw, v_norm = defaultdict(list), defaultdict(list)
+    v_raw, v_norm = defaultdict(Counter), defaultdict(Counter)   # value -> count (small), not one float per reading
     by_site = defaultdict(list)
     cell_incs, sleeping, upd = [], [], []
     seen = set()
@@ -79,8 +90,8 @@ def analyze(db_path=None):
             states[base + i] = DOWN if r[5] == 0 else (UP if r[5] >= step else PARTIAL)
             pct = normalise_prb(r[3], info["vendor"])
             if pct is not None:
-                v_raw[info["vendor"]].append(r[3])
-                v_norm[info["vendor"]].append(pct)
+                v_raw[info["vendor"]][r[3]] += 1
+                v_norm[info["vendor"]][pct] += 1
                 psum.append(pct)
             upd.append((d, pct, 1 if is_reset else 0, cell_id, r[1]))
         if len(upd) >= 20000:
@@ -142,13 +153,12 @@ def analyze(db_path=None):
     for b in states:
         cnt[b] += 1
     total_slots = len(order) * n_slots
-    pick = lambda a, p: a[min(len(a) - 1, int(p * len(a)))]
     vend = {}
     for v in sorted(v_raw):
-        raw, nrm = sorted(v_raw[v]), sorted(v_norm[v])
-        vend[v] = {"n": len(raw), "raw_min": raw[0], "raw_median": pick(raw, .5), "raw_p99": pick(raw, .99),
-                   "raw_max": raw[-1], "scale_applied": config.PRB_SCALE.get(v, 1.0),
-                   "normalised_median": pick(nrm, .5), "normalised_max": nrm[-1]}
+        raw, nrm = v_raw[v], v_norm[v]
+        vend[v] = {"n": sum(raw.values()), "raw_min": min(raw), "raw_median": _pick(raw, .5), "raw_p99": _pick(raw, .99),
+                   "raw_max": max(raw), "scale_applied": config.PRB_SCALE.get(v, 1.0),
+                   "normalised_median": _pick(nrm, .5), "normalised_max": max(nrm)}
     high = sorted({c for c, _, e in sleeping if e["tier"] == "high"})
     watch = sorted({c for c, _, e in sleeping if e["tier"] == "low"} - set(high))
     total_bytes = day[0] + day[1]

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -15,12 +15,16 @@ def create_app(db_path=None):
     db_path = str(db_path or config.DB_PATH)
     app = FastAPI(title="Nightwatch", docs_url="/api/docs", redoc_url=None)
 
-    def db():
+    def get_conn():
+        """Per-request read-only connection, always closed after the response (dependency with yield)."""
         if not Path(db_path).exists():
             raise HTTPException(503, "database not built: run `python run.py all`")
         c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         c.row_factory = sqlite3.Row
-        return c
+        try:
+            yield c
+        finally:
+            c.close()
 
     def meta(c, key):
         r = c.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
@@ -29,27 +33,24 @@ def create_app(db_path=None):
         return json.loads(r[0])
 
     @app.get("/api/health")
-    def health():
-        c = db()
+    def health(c=Depends(get_conn)):
         ready = c.execute("SELECT 1 FROM meta WHERE k='summary'").fetchone() is not None
-        n = c.execute("SELECT count(*) FROM readings").fetchone()[0]
-        return {"status": "ok", "analytics_ready": ready, "clean_rows": n}
+        return {"status": "ok", "analytics_ready": ready, "clean_rows": c.execute("SELECT count(*) FROM readings").fetchone()[0]}
 
     @app.get("/api/summary")
-    def summary():
-        c = db()
+    def summary(c=Depends(get_conn)):
         s = meta(c, "summary")
         s["ingest"] = meta(c, "ingest")
         return s
 
     @app.get("/api/answers")
-    def answers():
-        return meta(db(), "answers")
+    def answers(c=Depends(get_conn)):
+        return meta(c, "answers")
 
     @app.get("/api/incidents")
     def incidents(site: str | None = None, classification: str | None = Query(None, pattern="^(planned|unplanned)$"),
-                  start: int | None = None, end: int | None = None, limit: int = Query(500, le=2000)):
-        c = db()
+                  start: int | None = None, end: int | None = None, limit: int = Query(500, le=2000),
+                  c=Depends(get_conn)):
         sql, args = "SELECT * FROM incidents WHERE 1=1", []
         for col, val, op in (("site_id", site, "="), ("classification", classification, "="),
                              ("end_ts", start, ">"), ("start_ts", end, "<")):
@@ -62,8 +63,7 @@ def create_app(db_path=None):
         return {"count": len(rows), "incidents": rows}
 
     @app.get("/api/sleeping-cells")
-    def sleeping(confidence: str | None = Query(None, pattern="^(high|low)$")):
-        c = db()
+    def sleeping(confidence: str | None = Query(None, pattern="^(high|low)$"), c=Depends(get_conn)):
         sql, args = "SELECT * FROM sleeping_cells", []
         if confidence:
             sql += " WHERE confidence=?"
@@ -74,8 +74,7 @@ def create_app(db_path=None):
         return {"count": len(rows), "sleeping_cells": rows}
 
     @app.get("/api/heatmap")
-    def heatmap():
-        c = db()
+    def heatmap(c=Depends(get_conn)):
         s = meta(c, "summary")
         order = meta(c, "heatmap_order")
         cl = dict(c.execute("SELECT cell_id, cluster FROM cells").fetchall())
@@ -94,8 +93,7 @@ def create_app(db_path=None):
         }
 
     @app.get("/api/cells/{cell_id}")
-    def cell(cell_id: str):
-        c = db()
+    def cell(cell_id: str, c=Depends(get_conn)):
         info = c.execute("SELECT * FROM cells WHERE cell_id=?", (cell_id,)).fetchone()
         if not info:
             raise HTTPException(404, "unknown cell")
@@ -114,8 +112,7 @@ def create_app(db_path=None):
         }
 
     @app.get("/api/traffic")
-    def traffic(site: str | None = None, cell_id: str | None = None):
-        c = db()
+    def traffic(site: str | None = None, cell_id: str | None = None, c=Depends(get_conn)):
         where, args = "", []
         if cell_id:
             where, args = "WHERE r.cell_id=?", [cell_id]
@@ -123,13 +120,19 @@ def create_app(db_path=None):
             where, args = "WHERE c.site_id=?", [site]
         base = "FROM readings r JOIN cells c USING(cell_id) " + where
         s = meta(c, "summary")
+        day2_start = s["t0"] + config.DAY_SLOTS * config.SLOT_SEC
+        # totals are computed for the SAME filter as the series below (not the network-wide summary)
+        total, d1, resets, n = c.execute(
+            f"SELECT coalesce(sum(r.traffic_bytes),0), coalesce(sum(CASE WHEN r.ts < ? THEN r.traffic_bytes END),0), "
+            f"coalesce(sum(r.is_reset),0), count(*) {base}", [day2_start] + args).fetchone()
         hourly = [dict(r) for r in c.execute(
-            f"SELECT (r.ts-{s['t0']})/3600 AS hour, sum(r.traffic_bytes) AS bytes {base} GROUP BY hour ORDER BY hour", args)]
+            f"SELECT (r.ts-?)/3600 AS hour, sum(r.traffic_bytes) AS bytes {base} GROUP BY hour ORDER BY hour", [s["t0"]] + args)]
         top = [dict(r) for r in c.execute(
             f"SELECT r.cell_id, sum(r.traffic_bytes) AS bytes {base} GROUP BY r.cell_id ORDER BY bytes DESC LIMIT 15", args)]
-        return {"total_bytes": s["total_traffic_bytes"], "day1_gb": s["day1_traffic_gb"], "day2_gb": s["day2_traffic_gb"],
-                "counter_resets": s["counter_resets"], "hourly": hourly, "top_cells": top,
-                "t0": s["t0"], "filter": {"site": site, "cell_id": cell_id}}
+        return {"total_bytes": total, "day1_bytes": d1, "day2_bytes": total - d1,
+                "total_gb": total / config.BYTES_PER_GB, "day1_gb": d1 / config.BYTES_PER_GB,
+                "day2_gb": (total - d1) / config.BYTES_PER_GB, "counter_resets": resets, "readings": n,
+                "hourly": hourly, "top_cells": top, "t0": s["t0"], "filter": {"site": site, "cell_id": cell_id}}
 
     @app.get("/api/benchmark")
     def benchmark():
@@ -139,7 +142,10 @@ def create_app(db_path=None):
 
     @app.get("/")
     def index():
+        if not (config.STATIC_DIR / "index.html").exists():
+            raise HTTPException(503, "console not built: run `cd frontend && npm install && npm run build`")
         return FileResponse(config.STATIC_DIR / "index.html")
 
+    config.STATIC_DIR.mkdir(exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
     return app
