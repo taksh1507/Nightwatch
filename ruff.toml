@@ -1,0 +1,10 @@
+target-version = "py310"
+line-length = 130
+extend-exclude = ["frontend", "static", "output", "data"]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "BLE"]
+
+[lint.flake8-bugbear]
+# FastAPI's dependency-injection idiom: Depends()/Query() in parameter defaults is intentional.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
