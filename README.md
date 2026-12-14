@@ -17,7 +17,9 @@ DGP1.eyJ2IjoxLCJyIjoiMjMxMDQwIiwibiI6IlRha3NoIEFzaGlzaCBHYW5kaGkiLCJzIjoxNzk3MjI
 ![Tests](https://img.shields.io/badge/tests-56%20passing%20(local%20run)-16876A)
 ![Coverage](https://img.shields.io/badge/coverage-88%25%20(local%20run)-16876A)
 
-[Deployed console](https://nightwatch-deploy.vercel.app) · [Documentation](docs/README.md) · [API reference](docs/API_REFERENCE.md)
+**Live demo:** [nightwatch-deploy.vercel.app](https://nightwatch-deploy.vercel.app) · [API docs](https://nightwatch-deploy.vercel.app/api/docs)
+
+[Documentation](docs/README.md) · [API reference](docs/API_REFERENCE.md)
 
 </div>
 
@@ -441,7 +443,8 @@ Gitleaks has not been run locally. Details: [docs/SECURITY_AND_CI.md](docs/SECUR
 * The heatmap shows availability states; traffic, PRB and RRC appear per cell in the investigation drawer. There is no
   geographic map because the data has no coordinates.
 * No authentication, ORM, machine learning or external services, by design.
-* The deployed console is a snapshot of the database at deploy time.
+* The [live demo](https://nightwatch-deploy.vercel.app) is a read-only deployment on Vercel (FastAPI serverless function plus the
+  built console and a copy of the database). It is a snapshot taken at deploy time and does not run ingestion.
 
 ## 22. Future improvements
 Proposed only; none of these exist today:

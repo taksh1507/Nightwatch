@@ -16,6 +16,8 @@ documents hold the detail.
 | [API_REFERENCE.md](API_REFERENCE.md) | REST endpoints and parameters |
 | [LIMITATIONS_AND_DECISIONS.md](LIMITATIONS_AND_DECISIONS.md) | decision log and honest limitations |
 
+Live demo (read-only snapshot on Vercel): https://nightwatch-deploy.vercel.app
+
 ## Status at the time of writing
 * Code, tests (56 passing), lint, Bandit, pip-audit and npm audit are clean.
 * Answers A1 to A7 are calculated; A1 to A5 are pre-change, A6 and A7 follow the change request.
