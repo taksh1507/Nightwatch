@@ -32,6 +32,11 @@ Layout: `app/` (config, database, worker, pipeline, analytics, incidents, sleepi
 The console is a React single-page app (the company standard). It reads only the REST API, and the 480 x 576 heatmap
 is drawn on an HTML5 canvas, not as DOM elements.
 
+## Requirements
+* **Python 3.10+** (tested with 3.14.5) and pip: FastAPI, Uvicorn, pytest, httpx (`requirements.txt`).
+* **Node.js 20.19+ / npm** (tested with Node 24.16.0, npm 11.13): only to build the React console in `frontend/`
+  (React 19, Vite 8). `static/` is git-ignored, so the build step below is required before serving the console.
+
 ## Install and run (Windows PowerShell; on Linux/macOS use `python3`)
 Requires Python 3.10+. On this machine `python` is a Microsoft Store stub, so the commands use the `py -3` launcher.
 ```powershell
@@ -103,42 +108,54 @@ Resets and gaps never count as frozen and are excluded from the Day 1 baseline.
 Calibration (`run.py profile`): 254 frozen Day-2 streaks of at least 30 min across 136 cells, but most are naturally
 quiet cells (their Day 1 active fraction, the share of intervals with traffic, is under 0.5 and their RRC is near 0).
 Four cells stand apart with Day 1 active fraction 1.00, Day 1 mean RRC 23 to 110 and RRC 0 during the freeze.
-* **High confidence** (answer A5): at least 60 min frozen, Day 1 active fraction >= 0.80, full availability,
-  Day 2 RRC <= 50 % of Day 1.
-* **Watchlist** (dashboard only): at least 30 min frozen, Day 1 active fraction >= 0.50. These are mostly weak,
-  low-activity cells and are not in the answer.
+* **High confidence** (answer A5): at least 60 min frozen, Day 1 active fraction >= 0.80, **Day 1 volume >= 50 MB per
+  5-minute interval** over the matched window, full availability, Day 2 RRC <= 50 % of Day 1.
+* **Watchlist** (dashboard only): at least 30 min frozen, Day 1 active fraction >= 0.50, Day 1 volume >= 1 MB per
+  interval. Weaker evidence, not in the answer.
+Volume check (frequency alone is not enough): the four suspects had 172 to 962 MB per interval on Day 1, while the
+weak candidates had at most about 3.5 MB per interval, a gap of roughly 50x. Thresholds are in `app/config.py`.
+Time boundaries: an interval is the 5 minutes ending at a reading. `start_ts` is the last reading before the counter
+froze and `end_ts` the last frozen reading, so `duration = end_ts - start_ts = intervals x 300 s`. The Day 1 window is
+the same span exactly 24 h earlier.
 Evidence per suspect is stored and shown: start/end (start is the last reading before the freeze), duration,
 Day 1 and Day 2 traffic, RRC comparison, availability. Suspects are not confirmed hardware faults.
 
 ## Benchmark (measured on this machine: 16 logical CPUs, Windows, Python 3.14.5)
-Same code, input, batch size (2000) and DB settings; fresh DB per run after a warm-up run; wall-clock includes pool
-startup, reference loading, SQLite writes and a verification digest. Outputs were identical for 1 and 4 workers
-(`identical_outputs: true` in `output/benchmark.json`).
+Same code, input, batch size (2000) and DB settings; fresh DB per run after one warm-up run; median of 5 runs.
+**Timed span:** DB creation, reference loading, pool start-up, CSV read, parse, SQLite UPSERT writes and the final
+commit. It **excludes** the post-run verification queries and the SHA-256 digest. Outputs were identical for 1 and 4
+workers (same digest and same analytics; `identical_outputs: true` in `output/benchmark.json`), with 0 worker failures.
 
-| Run set | Workers | Per-run seconds | Median | Rows/s (median) |
-|---|---|---|---|---|
-| 3 runs | 1 | 3.677, 6.578, 6.416 | 6.416 s | 43,325 |
-| 3 runs | 4 | 4.042, 4.060, 4.666 | 4.060 s | 68,466 |
-| 5 runs (current `benchmark.json`) | 1 | 6.417, 3.592, 3.584, 3.512, 3.518 | 3.584 s | 77,559 |
-| 5 runs (current `benchmark.json`) | 4 | 7.654, 7.225, 7.628, 5.629, 4.082 | 7.225 s | 38,474 |
+| Workers | Per-run seconds | Median | Rows/s (median) |
+|---|---|---|---|
+| 1 | 3.548, 3.564, 3.551, 3.584, 3.580 | 3.564 s | 77,995 |
+| 4 | 4.096, 4.028, 4.233, 4.163, 4.157 | 4.157 s | 66,869 |
 
-**Honest reading:** four workers were about 1.6x faster in the first set and about 2x slower in the second. The
-results are noisy and do not show a reliable speedup. The single main process still reads and parses CSV rows, pickles
-batches and is the only SQLite writer, so the parallel part (validation and in-batch dedupe) is a small share of the
-work for 278k rows. Process start-up on Windows adds fixed cost. Rerun `py -3 run.py benchmark --runs 5` to measure on
-your machine.
+**Honest reading:** four workers were about 14 % *slower* than one (speedup 0.86x). The single main process still reads
+and parses CSV rows, pickles batches and is the only SQLite writer, so the parallel part (validation and in-batch
+dedupe) is a small share of the work for 278k rows, and process start-up and inter-process transfer cost more than they
+save. Earlier, noisier runs on the same machine (before this pass) showed anywhere from 1.6x faster to 2x slower,
+which is why the benchmark now uses 5 runs. Rerun `py -3 run.py benchmark --runs 5` to measure on your machine.
+
+**Worker failures are never hidden.** If a worker or the pool fails, the batch is retried once in the main process, the
+failure is counted (`worker_failures`, `batch_retries`, sample messages) and the run is marked
+`multiprocessing_valid: false`. `run.py benchmark` aborts with an error in that case instead of reporting a
+multiprocessing result. `--workers 0` is an inline (no pool) baseline and is never reported as a pool run.
 
 ## Tests
-`py -3 -m pytest -q` runs 30 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
+`py -3 -m pytest -q` runs 34 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
 counter resets, first reading, gaps, empty PRB, vendor normalisation, decommission handling, down streaks, transitive
 merge, touching incidents, IST conversion, maintenance containment, naturally quiet cells, sleeping false positives,
-and the REST endpoints/console.
+worker-failure reporting, filtered traffic totals and the REST endpoints/console.
 
 ## Change request
 Pending: not yet provided at the time of writing. Rules live in `app/config.py`, `app/incidents.py` and
 `app/analytics.py`; the clean readings are preserved in SQLite so results can be recalculated with `run.py analyze`.
 
 ## Known limitations and omissions
+* SQLite runs with `synchronous=OFF` for speed (set in `app/config.py`): a power loss or OS crash mid-run could corrupt
+  the DB. It is fully rebuildable from the CSVs with `run.py all`; use `NORMAL`/`FULL` if durability matters.
+* Sleeping-cell thresholds are calibrated on this dataset's Day 1 / Day 2 and are not a general model.
 * Analytics run after ingestion completes; no continuously finalising stream output.
 * Question-to-metric mapping for A2-A4 is provisional (see above).
 * Benchmark speedup is not reliable at this data size (see above).
