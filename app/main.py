@@ -19,7 +19,8 @@ def create_app(db_path=None):
         """Per-request read-only connection, always closed after the response (dependency with yield)."""
         if not Path(db_path).exists():
             raise HTTPException(503, "database not built: run `python run.py all`")
-        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        # FastAPI runs the dependency and the endpoint in different worker threads; each connection is private to one request.
+        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, check_same_thread=False)
         c.row_factory = sqlite3.Row
         try:
             yield c
@@ -71,7 +72,81 @@ def create_app(db_path=None):
         rows = [dict(r) for r in c.execute(sql + " ORDER BY confidence DESC, duration_seconds DESC", args)]
         for r in rows:
             r["evidence"] = json.loads(r.pop("evidence_json"))
-        return {"count": len(rows), "sleeping_cells": rows}
+        return {"count": len(rows), "sleeping_cells": rows, "criteria": {**config.SLEEP, "slot_seconds": config.SLOT_SEC}}
+
+    @app.get("/api/cell-incidents")
+    def cell_incidents(site: str | None = None, limit: int = Query(2000, le=5000), c=Depends(get_conn)):
+        rows = c.execute(
+            "SELECT id, cell_id, site_id, start_ts, end_ts, n_intervals, planned, maintenance_ticket, incident_id "
+            "FROM cell_incidents WHERE (? IS NULL OR site_id = ?) ORDER BY start_ts, id LIMIT ?", (site, site, limit))
+        out = [dict(r) | {"classification": "planned" if r["planned"] else "unplanned"} for r in rows]
+        return {"count": len(out), "cell_incidents": out}
+
+    @app.get("/api/incidents/{incident_id}")
+    def incident_detail(incident_id: int, c=Depends(get_conn)):
+        inc = c.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+        if not inc:
+            raise HTTPException(404, "unknown incident")
+        inc = dict(inc)
+        inc["affected_cells"] = json.loads(inc["affected_cells"])
+        return {
+            "incident": inc,
+            "cell_incidents": [dict(r) for r in c.execute(
+                "SELECT id, cell_id, start_ts, end_ts, n_intervals, planned, maintenance_ticket FROM cell_incidents "
+                "WHERE incident_id=? ORDER BY start_ts, cell_id", (incident_id,))],
+            "maintenance": [dict(r) for r in c.execute(
+                "SELECT ticket, activity, start_utc, end_utc FROM maintenance WHERE site_id=? ORDER BY start_utc",
+                (inc["site_id"],))],
+        }
+
+    @app.get("/api/timeseries")
+    def timeseries(bucket: int = Query(3600, ge=300, le=86400), site: str | None = None, cell_id: str | None = None,
+                   vendor: str | None = None, cluster: str | None = None, c=Depends(get_conn)):
+        """Aggregated readings per time bucket (read-only). Filters are bound parameters."""
+        if bucket % config.SLOT_SEC:
+            raise HTTPException(422, "bucket must be a multiple of 300 seconds")
+        t0 = meta(c, "summary")["t0"]
+        conds, args = [], []
+        for col, val in (("c.site_id", site), ("r.cell_id", cell_id), ("c.vendor", vendor and vendor.upper()),
+                         ("c.cluster", cluster)):
+            if val:
+                conds.append(col + " = ?")
+                args.append(val)
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        rows = c.execute(
+            "SELECT (r.ts - ?) / ? AS b, c.vendor, sum(r.traffic_bytes), sum(r.rrc_conn), count(r.rrc_conn), sum(r.prb_pct), "  # nosec B608
+            "count(r.prb_pct), sum(r.avail_sec = 0), sum(r.avail_sec > 0 AND r.avail_sec < ?), sum(r.is_reset) "
+            "FROM readings r JOIN cells c ON c.cell_id = r.cell_id" + where + " GROUP BY b, c.vendor ORDER BY b",
+            [t0, bucket, config.SLOT_SEC] + args).fetchall()
+        n = (max((r[0] for r in rows), default=-1)) + 1
+        out = {k: [0] * n for k in ("traffic_bytes", "rrc_sum", "rrc_n", "down", "partial", "resets")}
+        psum, pcnt, vend = [0.0] * n, [0] * n, {}
+        for b, v, tr, rrc, cnt, ps, pc, dn, pt, rs in rows:
+            out["traffic_bytes"][b] += tr or 0
+            out["rrc_sum"][b] += rrc or 0
+            out["rrc_n"][b] += cnt
+            out["down"][b] += dn or 0
+            out["partial"][b] += pt or 0
+            out["resets"][b] += rs or 0
+            psum[b] += ps or 0.0
+            pcnt[b] += pc
+            vs = vend.setdefault(v, [[0.0, 0] for _ in range(n)])
+            vs[b] = [vs[b][0] + (ps or 0.0), vs[b][1] + pc]
+        return {"t0": t0, "bucket": bucket, "ts": [t0 + i * bucket for i in range(n)], **out,
+                "prb_mean": [psum[i] / pcnt[i] if pcnt[i] else None for i in range(n)],
+                "prb_by_vendor": {v: [s / k if k else None for s, k in arr] for v, arr in vend.items()},
+                "filter": {"site": site, "cell_id": cell_id, "vendor": vendor, "cluster": cluster}}
+
+    @app.get("/api/counter-resets")
+    def counter_resets(site: str | None = None, cell_id: str | None = None, limit: int = Query(1000, le=5000),
+                       c=Depends(get_conn)):
+        rows = c.execute(
+            "SELECT x.cell_id, x.ts, x.prev, x.dl_bytes_total FROM (SELECT cell_id, ts, dl_bytes_total, is_reset, "
+            "lag(dl_bytes_total) OVER (PARTITION BY cell_id ORDER BY ts) AS prev FROM readings) x "
+            "JOIN cells c ON c.cell_id = x.cell_id WHERE x.is_reset = 1 AND (? IS NULL OR c.site_id = ?) "
+            "AND (? IS NULL OR x.cell_id = ?) ORDER BY x.ts LIMIT ?", (site, site, cell_id, cell_id, limit)).fetchall()
+        return {"count": len(rows), "resets": [{"cell_id": r[0], "ts": r[1], "previous_counter": r[2],
+                                                "current_counter": r[3]} for r in rows]}
 
     @app.get("/api/heatmap")
     def heatmap(c=Depends(get_conn)):
