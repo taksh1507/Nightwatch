@@ -1,8 +1,8 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { useApp, VIEWS } from "../../state";
 import Icon from "../common/Icons";
 
-const ICONS = { overview: "overview", heatmap: "heatmap", incidents: "incidents", sleeping: "sleeping", pipeline: "pipeline", answers: "answers" };
+const ICONS = { overview: "overview", heatmap: "heatmap", incidents: "incidents", sleeping: "sleeping", pipeline: "pipeline" };
 
 export default function NavigationRail({ open, setOpen }) {
   const { view, navigate } = useApp();

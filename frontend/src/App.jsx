@@ -1,7 +1,6 @@
-import { Component } from "react";
+﻿import { Component } from "react";
 import DashboardLayout from "./components/layout/DashboardLayout";
 import { AppProvider, useApp } from "./state";
-import Answers from "./views/Answers";
 import CellWorkspace from "./views/CellWorkspace";
 import Heatmap from "./views/Heatmap";
 import Incidents from "./views/Incidents";
@@ -9,7 +8,7 @@ import Overview from "./views/Overview";
 import Pipeline from "./views/Pipeline";
 import Sleeping from "./views/Sleeping";
 
-const PAGES = { overview: Overview, heatmap: Heatmap, incidents: Incidents, sleeping: Sleeping, pipeline: Pipeline, answers: Answers, cell: CellWorkspace };
+const PAGES = { overview: Overview, heatmap: Heatmap, incidents: Incidents, sleeping: Sleeping, pipeline: Pipeline, cell: CellWorkspace };
 
 class Boundary extends Component {
   state = { err: null };

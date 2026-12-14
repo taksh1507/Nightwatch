@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+﻿import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 export const VIEWS = [
   ["overview", "Overview"],
@@ -6,7 +6,6 @@ export const VIEWS = [
   ["incidents", "Incidents"],
   ["sleeping", "Sleeping Cells"],
   ["pipeline", "Pipeline & Performance"],
-  ["answers", "Assessment Answers"],
 ];
 const ALL = [...VIEWS.map((v) => v[0]), "cell"];
 const fromHash = () => {

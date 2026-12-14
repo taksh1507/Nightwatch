@@ -1,4 +1,4 @@
-﻿# Nightwatch: System Design
+# Nightwatch: System Design
 
 Night Shift Handover assessment (DigiPlus IT). This is the primary design document. Other reports are indexed in
 [README.md](README.md).
@@ -89,7 +89,7 @@ Heatmap states: 0 missing, 1 available, 2 partially available, 3 down, 4 decommi
 
 ## 5. API and console
 REST endpoints are listed in [API_REFERENCE.md](API_REFERENCE.md). The console (React single-page app, hash routes)
-has six views: Overview, Heatmap, Incidents, Sleeping cells, Pipeline and Answers.
+has five views: Overview, Network Heatmap, Incidents, Sleeping Cells and Pipeline & Performance (answers are served by `/api/answers` and documented in RESULTS_AND_ANSWERS.md).
 
 * **Heatmap:** an HTML5 canvas of 480 cells x 576 intervals (2 x 3 pixels each, 1152 x 1440), not DOM elements.
   Hover shows cell, time and state; click opens a cell detail panel; filters narrow by vendor or site;
