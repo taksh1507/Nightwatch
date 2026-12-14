@@ -179,7 +179,7 @@ failure is counted (`worker_failures`, `batch_retries`, sample messages) and the
 multiprocessing result. `--workers 0` is an inline (no pool) baseline and is never reported as a pool run.
 
 ## Tests
-`py -3 -m pytest -q` runs 48 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
+`py -3 -m pytest -q` runs 49 tests: duplicate winner, out-of-order and late rows, worker-count determinism, rejects,
 counter resets, first reading, gaps, empty PRB, vendor normalisation, decommission handling, down streaks, transitive
 merge, touching incidents, IST conversion, maintenance containment, naturally quiet cells, sleeping false positives,
 worker-failure reporting, filtered traffic totals and the REST endpoints/console.
